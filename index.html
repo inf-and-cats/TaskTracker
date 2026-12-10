@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eef1f6">
+  <meta name="description" content="Минималистичный трекер задач для Telegram Mini App и браузера">
+  <title>Задачи — TaskTracker</title>
+
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script>
+    (function () {
+      var scheme = 'light';
+      try {
+        var wa = window.Telegram && window.Telegram.WebApp;
+        if (wa && wa.colorScheme) {
+          scheme = wa.colorScheme;
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          scheme = 'dark';
+        }
+      } catch (e) {}
+      document.documentElement.setAttribute('data-theme', scheme === 'dark' ? 'dark' : 'light');
+    })();
+  </script>
+
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>
+        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">Задачи</h1>
+          <span class="sync-pill" id="syncPill" data-state="local" title="Хранилище">
+            <span class="sync-dot" aria-hidden="true"></span>
+            <span id="syncLabel">Локально</span>
+          </span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="tool-btn" type="button" id="exportBtn" title="Экспорт JSON" aria-label="Экспорт JSON">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7 9 5 5 5-5"/><path d="M5 20h14"/></svg>
+          <span>Экспорт</span>
+        </button>
+        <button class="tool-btn" type="button" id="importBtn" title="Импорт JSON" aria-label="Импорт JSON">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V9"/><path d="m7 14 5-5 5 5"/><path d="M5 4h14"/></svg>
+          <span>Импорт</span>
+        </button>
+        <input type="file" id="importFile" accept="application/json,.json" hidden>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="card add-card" aria-labelledby="addHeading">
+        <h2 class="sr-only" id="addHeading">Новая задача</h2>
+        <form class="add-form" id="taskForm" novalidate>
+          <div class="field">
+            <label class="sr-only" for="taskTitle">Название задачи</label>
+            <input id="taskTitle" class="input input-primary" type="text" placeholder="Что нужно сделать?" maxlength="120" autocomplete="off" enterkeyhint="done" required>
+          </div>
+          <div class="field">
+            <label class="sr-only" for="taskNote">Заметка</label>
+            <input id="taskNote" class="input" type="text" placeholder="Заметка или детали (необязательно)" maxlength="240" autocomplete="off">
+          </div>
+
+          <div class="field">
+            <span class="field-label" id="urgencyLabel">Срочность</span>
+            <div class="chips" id="urgencyPicker" role="radiogroup" aria-labelledby="urgencyLabel"></div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Категория</span>
+            <div class="chips" id="categoryPicker" role="radiogroup" aria-label="Категория"></div>
+            <div class="custom-category hidden" id="customCategoryWrap">
+              <input id="taskCustomCategory" class="input input-sm" type="text" placeholder="Своя категория, например «Спорт»" maxlength="24" autocomplete="off">
+            </div>
+          </div>
+
+          <button class="btn btn-primary btn-block" type="submit" id="addSubmit">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            Добавить задачу
+          </button>
+        </form>
+      </section>
+
+      <section class="filters" aria-label="Фильтры">
+        <div class="tabs" id="urgencyTabs" role="tablist" aria-label="Фильтр по срочности"></div>
+        <div class="filter-row">
+          <div class="search-field">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+            <input id="searchInput" class="search-input" type="search" placeholder="Поиск по задачам" autocomplete="off" aria-label="Поиск по задачам">
+            <button class="search-clear hidden" id="searchClear" type="button" aria-label="Очистить поиск">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+          <div class="select-wrap">
+            <select id="categoryFilter" class="select" aria-label="Фильтр по категории"></select>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </div>
+        </div>
+      </section>
+
+      <section class="list-section" aria-label="Активные задачи">
+        <div class="list-head">
+          <h2 class="list-title" id="listTitle">Активные</h2>
+          <span class="list-count" id="activeCount">0</span>
+        </div>
+        <ul class="task-list" id="taskList"></ul>
+        <div class="empty hidden" id="emptyState">
+          <span class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5h9a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h1"/><path d="M9 3h6v4H9z"/><path d="m8.5 13 2 2 4-4"/></svg>
+          </span>
+          <p class="empty-title" id="emptyTitle">Пока пусто</p>
+          <p class="empty-text" id="emptyText">Добавьте первую задачу — она появится здесь.</p>
+        </div>
+      </section>
+
+      <section class="done-section hidden" id="doneSection" data-collapsed="false" aria-label="Выполненные задачи">
+        <button class="done-toggle" type="button" id="doneToggle" aria-expanded="true" aria-controls="doneList">
+          <span class="done-title">Выполненные</span>
+          <span class="done-meta">
+            <span class="list-count" id="doneCount">0</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </span>
+        </button>
+        <ul class="task-list task-list--done" id="doneList"></ul>
+      </section>
+
+      <p class="footnote" id="footnote">Данные хранятся в этом браузере. В Telegram задачи дополнительно синхронизируются с облаком.</p>
+    </main>
+  </div>
+
+  <datalist id="categorySuggestions"></datalist>
+
+  <div class="modal" id="exportModal" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle" hidden>
+    <div class="modal-backdrop" data-modal-close></div>
+    <div class="modal-panel" role="document">
+      <div class="modal-head">
+        <h2 class="modal-title" id="exportModalTitle">Экспорт JSON</h2>
+        <button class="icon-btn" type="button" data-modal-close aria-label="Закрыть">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <p class="modal-text">Скачайте файл или скопируйте JSON — резервную копию можно импортировать на другом устройстве.</p>
+      <textarea class="modal-textarea" id="exportText" readonly rows="7" spellcheck="false"></textarea>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" type="button" id="copyExportBtn">Копировать</button>
+        <button class="btn btn-primary" type="button" id="downloadExportBtn">Скачать .json</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="importModal" role="dialog" aria-modal="true" aria-labelledby="importModalTitle" hidden>
+    <div class="modal-backdrop" data-modal-close></div>
+    <div class="modal-panel" role="document">
+      <div class="modal-head">
+        <h2 class="modal-title" id="importModalTitle">Импорт JSON</h2>
+        <button class="icon-btn" type="button" data-modal-close aria-label="Закрыть">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <p class="modal-text" id="importSummary">Выберите, как применить импортированные задачи.</p>
+      <div class="modal-actions modal-actions--stack">
+        <button class="btn btn-primary" type="button" id="importMergeBtn">Добавить к текущим</button>
+        <button class="btn" type="button" id="importReplaceBtn">Заменить все задачи</button>
+        <button class="btn btn-ghost" type="button" data-modal-close>Отмена</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden>
+    <span class="toast-text" id="toastText"></span>
+    <button class="toast-action" type="button" id="toastAction" hidden>Отменить</button>
+  </div>
+
+  <script src="js/storage.js" defer></script>
+  <script src="js/app.js" defer></script>
+</body>
+</html>
