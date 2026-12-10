@@ -27,6 +27,7 @@
 | `js/storage.js` | Слой хранения: localStorage, Telegram CloudStorage, нормализация, экспорт/импорт, статусы |
 | `js/app.js` | Состояние, рендер, обработчики, тема, haptics, тосты, модалки |
 | `CONTEXT.md` | Этот файл |
+| `.nojekyll` | Отключает Jekyll на GitHub Pages: сайт публикуется как есть, без плагинов и запросов к `api.github.com` |
 
 Порядок подключения в `index.html`: Telegram SDK → инлайн-скрипт выбора темы →
 `css/style.css` → в конце `body`: `js/storage.js`, затем `js/app.js`.
@@ -161,6 +162,10 @@ python -m http.server 8000
 ## 9. Деплой
 
 - GitHub: `https://github.com/inf-and-cats/TaskTracker`, ветка `main`.
+- В корне обязателен `.nojekyll`: без него Pages запускает Jekyll, и сборка
+  может падать на `jekyll-github-metadata` (запрос к `api.github.com`
+  возвращает 503 — сбой на стороне GitHub, к коду отношения не имеет).
+  С `.nojekyll` файлы публикуются как статика.
 - Pages: Settings → Pages → Deploy from a branch → `main` / `/ (root)` →
   `https://inf-and-cats.github.io/TaskTracker/`.
 - Telegram: в @BotFather указать Web App URL (или menu button) на адрес Pages.
