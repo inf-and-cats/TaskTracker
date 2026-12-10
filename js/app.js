@@ -75,11 +75,21 @@
     } catch (e) { /* ignore */ }
 
     applyTelegramTheme(wa);
+    applyTelegramInsets(wa);
 
     try {
       if (typeof wa.onEvent === 'function') {
         wa.onEvent('themeChanged', function () {
           applyTelegramTheme(wa);
+        });
+        wa.onEvent('safeAreaChanged', function () {
+          applyTelegramInsets(wa);
+        });
+        wa.onEvent('contentSafeAreaChanged', function () {
+          applyTelegramInsets(wa);
+        });
+        wa.onEvent('viewportChanged', function () {
+          applyTelegramInsets(wa);
         });
       }
     } catch (e) { /* ignore */ }
@@ -102,6 +112,27 @@
     try {
       if (typeof wa.setBackgroundColor === 'function') wa.setBackgroundColor(background);
     } catch (e) { /* ignore */ }
+  }
+
+  function insetValue(source, edge) {
+    if (!source) return 0;
+    var value = Number(source[edge]);
+    return isFinite(value) && value > 0 ? Math.round(value) : 0;
+  }
+
+  /* Bot API 8.0: status bar (safeAreaInset) + кнопки Telegram
+     (contentSafeAreaInset). На Android env(safe-area-inset-top) = 0,
+     поэтому без этого шапка уезжает под «Закрыть» и системную строку. */
+  function applyTelegramInsets(wa) {
+    var safe = wa && wa.safeAreaInset;
+    var content = wa && wa.contentSafeAreaInset;
+    if (!safe && !content) return;
+
+    var root = document.documentElement;
+    var top = insetValue(safe, 'top') + insetValue(content, 'top');
+    var bottom = insetValue(safe, 'bottom') + insetValue(content, 'bottom');
+    root.style.setProperty('--tg-safe-top', top + 'px');
+    root.style.setProperty('--tg-safe-bottom', bottom + 'px');
   }
 
   function applyFallbackTheme() {

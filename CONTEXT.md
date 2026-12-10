@@ -122,6 +122,14 @@
 - `ready()`, `expand()` — только при наличии SDK.
 - Тема: `colorScheme` → `data-theme`, запись `--tg-theme-*` в CSS-переменные,
   обработчик `themeChanged`; мета `theme-color` обновляется.
+- Безопасные зоны: `safeAreaInset` (статус-бар) + `contentSafeAreaInset`
+  (кнопки Telegram «Закрыть»/меню, Bot API 8.0) суммируются в `--tg-safe-top`
+  и `--tg-safe-bottom` в `applyTelegramInsets`; обновление по событиям
+  `safeAreaChanged`, `contentSafeAreaChanged`, `viewportChanged`.
+  Верхний отступ живёт в `.topbar` (`max(env(safe-area-inset-top), --tg-safe-top) + 8px`),
+  а не в `.app`, чтобы sticky-шапка не уезжала под статус-бар при прокрутке.
+  Без этого на Android (`env(safe-area-inset-top) = 0`) заголовок и кнопки
+  «Экспорт»/«Импорт» перекрываются интерфейсом Telegram.
 - Без Telegram: тема по `prefers-color-scheme`, с отслеживанием изменений.
 - Haptics: `impactOccurred` при добавлении, `notificationOccurred` при
   выполнении/удалении (мягкие фолбэки, ошибки не пробрасываются).
