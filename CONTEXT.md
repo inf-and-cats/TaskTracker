@@ -306,6 +306,12 @@ headless-Chrome harness (smoke на 76 проверок, cloud race, safe-area i
 - Pages: Settings → Pages → Deploy from a branch → `main` / `/ (root)` →
   `https://inf-and-cats.github.io/TaskTracker/`.
 - Telegram: в @BotFather указать Web App URL (или menu button) на адрес Pages.
+- CSS и JS подключаются с версией в query (`?v=...`). При каждом деплое,
+  меняющем фронтенд, версию нужно поднять. Telegram WebView кэширует CSS/JS
+  отдельно от HTML: новый HTML со старым CSS ломает вёрстку (новые классы без
+  стилей выглядят как серые кнопки). Если WebView уже держит старый HTML,
+  после деплоя достаточно закрыть и заново открыть Mini App либо очистить
+  кэш Telegram.
 
 ## 10. Известные ограничения
 
