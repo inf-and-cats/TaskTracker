@@ -1,26 +1,34 @@
 /*!
  * TaskTracker — слой хранения.
- * localStorage + Telegram CloudStorage (чанками, побеждает более свежая копия).
+ * День вместо времени, ссылки задач и раздел «Полезные ссылки».
+ * localStorage + Telegram CloudStorage (v2, с миграцией из v1).
  */
 (function (global) {
   'use strict';
 
   var APP_ID = 'tasktracker';
-  var SCHEMA_VERSION = 1;
+  var SCHEMA_VERSION = 2;
 
-  var LOCAL_KEY = 'tasktracker.v1.payload';
-  var CLOUD_META_KEY = 'tasktracker_v1_meta';
-  var CLOUD_CHUNK_PREFIX = 'tasktracker_v1_c';
+  var LOCAL_KEY = 'tasktracker.v2.payload';
+  var LEGACY_LOCAL_KEY = 'tasktracker.v1.payload';
+  var CLOUD_META_KEY = 'tasktracker_v2_meta';
+  var CLOUD_CHUNK_PREFIX = 'tasktracker_v2_c';
+  var LEGACY_CLOUD_META_KEY = 'tasktracker_v1_meta';
+  var LEGACY_CLOUD_CHUNK_PREFIX = 'tasktracker_v1_c';
 
-  var CHUNK_SIZE = 2000;   // символов в чанке (лимит CloudStorage — 4096)
-  var MAX_CHUNKS = 10;     // CloudStorage.getItems принимает до 10 ключей
+  var CHUNK_SIZE = 2000;
+  var MAX_CHUNKS = 10;
   var CLOUD_TIMEOUT = 6000;
   var WRITE_DEBOUNCE = 700;
 
-  var URGENCIES = ['urgent', 'wait', 'someday'];
   var MAX_TITLE = 120;
-  var MAX_NOTE = 240;
+  var MAX_DESCRIPTION = 2000;
   var MAX_CATEGORY = 24;
+  var MAX_URL = 500;
+  var MAX_TASK_LINKS = 10;
+  var MAX_LINK_TITLE = 80;
+  var MAX_LINK_DESCRIPTION = 300;
+  var MAX_USEFUL_LINKS = 200;
   var FALLBACK_CATEGORY = 'Без категории';
 
   var statusListeners = [];
@@ -33,55 +41,121 @@
   /* ---------------- Утилиты ---------------- */
 
   function uid() {
-    try {
-      if (global.crypto && typeof global.crypto.randomUUID === 'function') {
-        return global.crypto.randomUUID();
+    if (global.crypto && typeof global.crypto.randomUUID === 'function') {
+      return global.crypto.randomUUID();
+    }
+    if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+      var bytes = new Uint8Array(16);
+      global.crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      var hex = '';
+      for (var i = 0; i < bytes.length; i += 1) {
+        hex += (bytes[i] + 0x100).toString(16).slice(1);
+        if (i === 3 || i === 5 || i === 7 || i === 9) hex += '-';
       }
-    } catch (e) { /* ignore */ }
+      return hex;
+    }
     uidCounter += 1;
-    return 't' + Date.now().toString(36) + uidCounter.toString(36) + Math.random().toString(36).slice(2, 7);
+    return 'id-' + Date.now().toString(36) + '-' + uidCounter.toString(36) +
+      '-' + Math.random().toString(36).slice(2, 8);
   }
 
   function clampText(value, max) {
-    return String(value == null ? '' : value).trim().slice(0, max);
+    if (value == null) return '';
+    var text = String(value).replace(/\r\n?/g, '\n').trim();
+    if (!text) return '';
+    return text.slice(0, max);
   }
 
-  function telegram() {
-    try {
-      return global.Telegram && global.Telegram.WebApp ? global.Telegram.WebApp : null;
-    } catch (e) {
+  function pad2(value) {
+    return value < 10 ? '0' + value : String(value);
+  }
+
+  function dateKey(value) {
+    var date = value instanceof Date ? value : new Date(value);
+    if (!isFinite(date.getTime())) return '';
+    return date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
+  }
+
+  function parseDateKey(key) {
+    if (typeof key !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return null;
+    var parts = key.split('-');
+    var year = Number(parts[0]);
+    var month = Number(parts[1]) - 1;
+    var day = Number(parts[2]);
+    var date = new Date(year, month, day);
+    if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day) {
       return null;
     }
+    return date;
   }
 
-  function cloudApi() {
-    var app = telegram();
-    return app && app.CloudStorage ? app.CloudStorage : null;
+  function todayKey() {
+    return dateKey(new Date());
   }
 
-  function isCloudEnabled() {
-    var app = telegram();
-    return !!(app && app.CloudStorage && typeof app.initData === 'string' && app.initData.length > 0);
+  function addDaysToKey(key, days) {
+    var date = parseDateKey(key) || new Date();
+    date.setDate(date.getDate() + Number(days || 0));
+    return dateKey(date);
   }
 
-  function setStatus(next) {
-    currentStatus = next;
-    for (var i = 0; i < statusListeners.length; i += 1) {
-      try {
-        statusListeners[i](next);
-      } catch (e) {
-        console.error('[TaskStorage] status listener error', e);
-      }
+  function normalizeUrl(value) {
+    var url = clampText(value, MAX_URL);
+    if (!url) return '';
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = 'https://' + url;
+    try {
+      var parsed = new global.URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      if (!parsed.hostname) return '';
+      if (parsed.hostname.indexOf('.') < 0 && parsed.hostname !== 'localhost') return '';
+      return parsed.href;
+    } catch (error) {
+      return /^https?:\/\/[^\s/]+\.[^\s]+$/i.test(url) ? url : '';
     }
   }
 
-  function onStatus(fn) {
-    if (typeof fn !== 'function') return function () {};
-    statusListeners.push(fn);
-    return function () {
-      var index = statusListeners.indexOf(fn);
-      if (index >= 0) statusListeners.splice(index, 1);
-    };
+  /* ---------------- Нормализация ---------------- */
+
+  function normalizeTaskLinks(list) {
+    if (!Array.isArray(list)) return [];
+    var seen = Object.create(null);
+    var links = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var raw = list[i];
+      var value = typeof raw === 'string' ? raw : (raw && (raw.url || raw.link));
+      var url = normalizeUrl(value);
+      if (!url || seen[url]) continue;
+      seen[url] = true;
+      links.push(url);
+      if (links.length >= MAX_TASK_LINKS) break;
+    }
+    return links;
+  }
+
+  function normalizeUsefulLinks(list) {
+    if (!Array.isArray(list)) return [];
+    var seen = Object.create(null);
+    var links = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var raw = list[i];
+      if (!raw || typeof raw !== 'object') continue;
+      var title = clampText(raw.title || raw.name, MAX_LINK_TITLE);
+      var url = normalizeUrl(raw.url || raw.link);
+      if (!title || !url) continue;
+      var id = typeof raw.id === 'string' && raw.id ? raw.id : uid();
+      while (seen[id]) id = uid();
+      seen[id] = true;
+      links.push({
+        id: id,
+        title: title,
+        description: clampText(raw.description != null ? raw.description : raw.note, MAX_LINK_DESCRIPTION),
+        url: url
+      });
+      if (links.length >= MAX_USEFUL_LINKS) break;
+    }
+    return links;
   }
 
   function normalizeTask(raw) {
@@ -89,453 +163,533 @@
     var title = clampText(raw.title, MAX_TITLE);
     if (!title) return null;
 
-    var urgency = URGENCIES.indexOf(raw.urgency) >= 0 ? raw.urgency : 'wait';
+    var now = Date.now();
     var createdAt = Number(raw.createdAt);
+    if (!isFinite(createdAt) || createdAt <= 0) createdAt = now;
+
+    var dueDate = typeof raw.dueDate === 'string' && parseDateKey(raw.dueDate) ? raw.dueDate : '';
+    if (!dueDate) {
+      var today = todayKey();
+      if (raw.urgency === 'urgent') dueDate = today;
+      else if (raw.urgency === 'wait') dueDate = addDaysToKey(today, 1);
+      else if (raw.urgency === 'someday') dueDate = addDaysToKey(today, 7);
+      else dueDate = dateKey(createdAt) || today;
+    }
+
+    var order = Number(raw.order);
+    var done = !!raw.done;
     var doneAt = Number(raw.doneAt);
-    var done = raw.done === true;
+    if (!done) doneAt = null;
+    else if (!isFinite(doneAt) || doneAt <= 0) doneAt = createdAt;
 
     return {
       id: typeof raw.id === 'string' && raw.id ? raw.id : uid(),
       title: title,
-      note: clampText(raw.note, MAX_NOTE),
-      urgency: urgency,
+      description: clampText(raw.description != null ? raw.description : raw.note, MAX_DESCRIPTION),
       category: clampText(raw.category, MAX_CATEGORY) || FALLBACK_CATEGORY,
+      dueDate: dueDate,
+      links: normalizeTaskLinks(raw.links),
+      order: isFinite(order) ? order : null,
       done: done,
-      createdAt: isFinite(createdAt) && createdAt > 0 ? createdAt : Date.now(),
-      doneAt: done && isFinite(doneAt) && doneAt > 0 ? doneAt : null
+      createdAt: createdAt,
+      doneAt: doneAt
     };
+  }
+
+  function compareOrder(a, b) {
+    var aOrder = typeof a.order === 'number' && isFinite(a.order) ? a.order : Infinity;
+    var bOrder = typeof b.order === 'number' && isFinite(b.order) ? b.order : Infinity;
+    if (aOrder !== bOrder) return aOrder - bOrder;
+    if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
+    return String(a.id) < String(b.id) ? -1 : 1;
+  }
+
+  function normalizeOrdering(tasks) {
+    var groups = Object.create(null);
+    tasks.forEach(function (task) {
+      var key = task.dueDate;
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(task);
+    });
+    Object.keys(groups).forEach(function (key) {
+      var group = groups[key].slice().sort(compareOrder);
+      group.forEach(function (task, index) {
+        task.order = index;
+      });
+    });
+    return tasks;
   }
 
   function normalizeTasks(list) {
     if (!Array.isArray(list)) return [];
-    var seen = {};
-    var result = [];
-    for (var i = 0; i < list.length; i += 1) {
-      var task = normalizeTask(list[i]);
-      if (!task) continue;
-      if (seen[task.id]) task.id = uid();
+    var seen = Object.create(null);
+    var tasks = [];
+    list.forEach(function (raw) {
+      var task = normalizeTask(raw);
+      if (!task) return;
+      while (seen[task.id]) task.id = uid();
       seen[task.id] = true;
-      result.push(task);
-    }
-    return result;
+      tasks.push(task);
+    });
+    return normalizeOrdering(tasks);
   }
 
-  function payloadFromTasks(tasks, updatedAt) {
+  function payloadFromData(tasks, links, updatedAt) {
     return {
       app: APP_ID,
       version: SCHEMA_VERSION,
       updatedAt: Number(updatedAt) || Date.now(),
-      tasks: normalizeTasks(tasks)
+      tasks: normalizeTasks(tasks),
+      links: normalizeUsefulLinks(links)
     };
   }
 
   /* ---------------- localStorage ---------------- */
 
-  function readLocal() {
+  function readPayload(key) {
     try {
-      var raw = global.localStorage.getItem(LOCAL_KEY);
+      var raw = global.localStorage.getItem(key);
       if (!raw) return null;
       var parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return null;
       return {
         updatedAt: Number(parsed.updatedAt) || 0,
-        tasks: normalizeTasks(parsed.tasks)
+        tasks: normalizeTasks(parsed.tasks),
+        links: normalizeUsefulLinks(parsed.links)
       };
-    } catch (e) {
-      console.warn('[TaskStorage] Не удалось прочитать localStorage', e);
+    } catch (error) {
       return null;
     }
   }
 
-  function writeLocal(payload) {
-    try {
-      global.localStorage.setItem(LOCAL_KEY, JSON.stringify(payload));
-      return true;
-    } catch (e) {
-      console.warn('[TaskStorage] Не удалось записать localStorage', e);
-      return false;
-    }
+  function readLocal() {
+    var current = readPayload(LOCAL_KEY);
+    if (current) return current;
+    return readPayload(LEGACY_LOCAL_KEY);
   }
 
   /* ---------------- Telegram CloudStorage ---------------- */
 
-  function withTimeout(promise, ms, label) {
-    return new Promise(function (resolve, reject) {
-      var timer = global.setTimeout(function () {
-        reject(new Error('Таймаут операции: ' + label));
-      }, ms);
-      promise.then(
-        function (value) {
-          global.clearTimeout(timer);
-          resolve(value);
-        },
-        function (error) {
-          global.clearTimeout(timer);
-          reject(error);
-        }
-      );
-    });
+  function initCloud() {
+    var tg = global.Telegram && global.Telegram.WebApp;
+    var cloud = tg && tg.CloudStorage;
+    if (!cloud || typeof cloud.getItem !== 'function' ||
+        typeof cloud.getItems !== 'function' ||
+        typeof cloud.setItem !== 'function') {
+      return null;
+    }
+    return cloud;
+  }
+
+  /* CloudStorage существует и вне Telegram, поэтому синхронизацию включаем
+     только когда клиент передал подписанный initData. */
+  function cloudAvailable() {
+    var tg = global.Telegram && global.Telegram.WebApp;
+    if (!tg || typeof tg.initData !== 'string' || !tg.initData) return false;
+    return !!initCloud();
+  }
+
+  function isCloudEnabled() {
+    return cloudAvailable();
   }
 
   function cloudGet(key) {
+    var cloud = initCloud();
+    if (!cloud) return Promise.reject(new Error('Telegram CloudStorage недоступен'));
     return new Promise(function (resolve, reject) {
-      var api = cloudApi();
-      if (!api) {
-        reject(new Error('CloudStorage недоступен'));
-        return;
-      }
-      try {
-        api.getItem(key, function (error, value) {
-          if (error) {
-            reject(new Error(String(error)));
-          } else {
-            resolve(typeof value === 'string' && value !== '' ? value : null);
-          }
-        });
-      } catch (e) {
-        reject(e);
-      }
-    });
-  }
-
-  function cloudSet(key, value) {
-    return new Promise(function (resolve, reject) {
-      var api = cloudApi();
-      if (!api) {
-        reject(new Error('CloudStorage недоступен'));
-        return;
-      }
-      try {
-        api.setItem(key, value, function (error) {
-          if (error) {
-            reject(new Error(String(error)));
-          } else {
-            resolve(true);
-          }
-        });
-      } catch (e) {
-        reject(e);
-      }
+      cloud.getItem(key, function (error, value) {
+        if (error) reject(new Error(String(error)));
+        else resolve(typeof value === 'string' ? value : '');
+      });
     });
   }
 
   function cloudGetMany(keys) {
+    var cloud = initCloud();
+    if (!cloud) return Promise.reject(new Error('Telegram CloudStorage недоступен'));
     return new Promise(function (resolve, reject) {
-      var api = cloudApi();
-      if (!api) {
-        reject(new Error('CloudStorage недоступен'));
-        return;
-      }
-      if (typeof api.getItems !== 'function') {
-        Promise.all(keys.map(function (key) {
-          return cloudGet(key).then(function (value) { return [key, value]; });
-        })).then(function (pairs) {
-          var map = {};
-          pairs.forEach(function (pair) { map[pair[0]] = pair[1]; });
-          resolve(map);
-        }).catch(reject);
-        return;
-      }
-      try {
-        api.getItems(keys, function (error, values) {
-          if (error) {
-            reject(new Error(String(error)));
-          } else {
-            resolve(values || {});
-          }
-        });
-      } catch (e) {
-        reject(e);
-      }
+      cloud.getItems(keys, function (error, values) {
+        if (error) reject(new Error(String(error)));
+        else resolve(values && typeof values === 'object' ? values : {});
+      });
     });
   }
 
-  function splitIntoChunks(text) {
-    // Array.from режет по code points и не ломает суррогатные пары
-    var chars = Array.from(text);
-    var chunks = [];
-    for (var i = 0; i < chars.length; i += CHUNK_SIZE) {
-      chunks.push(chars.slice(i, i + CHUNK_SIZE).join(''));
-    }
-    return chunks;
+  function cloudSet(key, value) {
+    var cloud = initCloud();
+    if (!cloud) return Promise.reject(new Error('Telegram CloudStorage недоступен'));
+    return new Promise(function (resolve, reject) {
+      cloud.setItem(key, value, function (error, success) {
+        if (error || success === false) reject(new Error(String(error || 'Не удалось записать в облако')));
+        else resolve(true);
+      });
+    });
   }
 
-  function readCloud() {
-    return withTimeout(cloudGet(CLOUD_META_KEY), CLOUD_TIMEOUT, 'cloud-meta').then(function (metaRaw) {
-      if (!metaRaw) return null;
+  function withTimeout(promise, ms, label) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        reject(new Error('Таймаут: ' + label));
+      }, ms);
+      promise.then(function (value) {
+        clearTimeout(timer);
+        resolve(value);
+      }, function (error) {
+        clearTimeout(timer);
+        reject(error);
+      });
+    });
+  }
 
+  function readCloudSource(metaKey, chunkPrefix) {
+    return withTimeout(cloudGet(metaKey), CLOUD_TIMEOUT, 'облако').then(function (metaRaw) {
+      if (!metaRaw) return null;
       var meta;
       try {
         meta = JSON.parse(metaRaw);
-      } catch (e) {
+      } catch (error) {
         throw new Error('Повреждённые метаданные облака');
       }
-
-      var count = Math.max(0, Math.min(Number(meta && meta.count) || 0, MAX_CHUNKS));
+      var count = Math.min(Math.max(Number(meta && meta.count) || 0, 0), MAX_CHUNKS);
       if (!count) return null;
-
       var keys = [];
-      for (var i = 0; i < count; i += 1) keys.push(CLOUD_CHUNK_PREFIX + i);
-
-      return withTimeout(cloudGetMany(keys), CLOUD_TIMEOUT, 'cloud-chunks').then(function (values) {
+      for (var i = 0; i < count; i += 1) keys.push(chunkPrefix + i);
+      return withTimeout(cloudGetMany(keys), CLOUD_TIMEOUT, 'облако').then(function (values) {
         var json = '';
         for (var j = 0; j < keys.length; j += 1) {
           var chunk = values[keys[j]];
-          if (typeof chunk !== 'string') {
-            throw new Error('Не удалось прочитать часть данных из облака');
-          }
+          if (typeof chunk !== 'string') throw new Error('Не хватает части данных в облаке');
           json += chunk;
         }
         var parsed = JSON.parse(json);
         return {
           updatedAt: Number(parsed.updatedAt) || 0,
-          tasks: normalizeTasks(parsed.tasks)
+          tasks: normalizeTasks(parsed.tasks),
+          links: normalizeUsefulLinks(parsed.links)
         };
       });
     });
   }
 
-  function writeCloud(payload) {
-    var json = JSON.stringify({
-      app: APP_ID,
-      version: SCHEMA_VERSION,
-      updatedAt: payload.updatedAt,
-      tasks: payload.tasks
-    });
-    var chunks = splitIntoChunks(json);
-    if (!chunks.length) chunks.push('{}');
-    if (chunks.length > MAX_CHUNKS) {
-      return Promise.reject(new Error('Слишком много задач для облака Telegram'));
-    }
-
-    var chain = Promise.resolve();
-    chunks.forEach(function (chunk, index) {
-      chain = chain.then(function () {
-        return cloudSet(CLOUD_CHUNK_PREFIX + index, chunk);
-      });
-    });
-
-    return chain.then(function () {
-      return cloudSet(CLOUD_META_KEY, JSON.stringify({
-        count: chunks.length,
-        version: SCHEMA_VERSION,
-        updatedAt: payload.updatedAt
-      }));
+  function readCloud() {
+    return readCloudSource(CLOUD_META_KEY, CLOUD_CHUNK_PREFIX).then(function (current) {
+      if (current) return current;
+      return readCloudSource(LEGACY_CLOUD_META_KEY, LEGACY_CLOUD_CHUNK_PREFIX);
     });
   }
 
-  function flushNow() {
-    if (!isCloudEnabled()) {
-      setStatus('local');
-      return Promise.resolve(false);
+  /* Режем по code points, чтобы не разорвать суррогатную пару эмодзи,
+     но длину части считаем в единицах строки: лимит CloudStorage задан
+     для значения, а не для количества Unicode-символов. */
+  function splitChunks(text) {
+    var chars = Array.from(text);
+    var chunks = [];
+    var current = '';
+    for (var i = 0; i < chars.length; i += 1) {
+      var char = chars[i];
+      if (current && current.length + char.length > CHUNK_SIZE) {
+        chunks.push(current);
+        current = '';
+      }
+      current += char;
     }
-    if (flushing) return Promise.resolve(false);
-    flushing = true;
+    if (current) chunks.push(current);
+    if (!chunks.length) chunks.push('');
+    return chunks;
+  }
 
-    var run = function () {
-      if (!pendingPayload) return Promise.resolve(true);
-      var payload = pendingPayload;
-      pendingPayload = null;
-      return withTimeout(writeCloud(payload), CLOUD_TIMEOUT, 'cloud-write').then(function () {
-        setStatus('synced');
-        return run();
-      });
+  function writeCloud(payload) {
+    var json;
+    try {
+      json = JSON.stringify(payload);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    var chunks = splitChunks(json);
+    if (chunks.length > MAX_CHUNKS) {
+      return Promise.reject(new Error('Слишком много данных для облака'));
+    }
+    return withTimeout(cloudSet(CLOUD_META_KEY, ''), CLOUD_TIMEOUT, 'облако').then(function () {
+      return Promise.all(chunks.map(function (chunk, index) {
+        return cloudSet(CLOUD_CHUNK_PREFIX + index, chunk);
+      }));
+    }).then(function () {
+      var meta = JSON.stringify({ version: SCHEMA_VERSION, count: chunks.length });
+      return cloudSet(CLOUD_META_KEY, meta);
+    });
+  }
+
+  /* ---------------- Статус и запись ---------------- */
+
+  function setStatus(status) {
+    currentStatus = status;
+    statusListeners.forEach(function (listener) {
+      try {
+        listener(currentStatus);
+      } catch (error) {
+        /* слушатель не должен ломать сохранение */
+      }
+    });
+  }
+
+  function onStatus(listener) {
+    if (typeof listener !== 'function') return function () {};
+    statusListeners.push(listener);
+    return function () {
+      var index = statusListeners.indexOf(listener);
+      if (index >= 0) statusListeners.splice(index, 1);
     };
+  }
 
-    return run().catch(function (error) {
-      console.warn('[TaskStorage] Ошибка записи в CloudStorage', error);
+  function writeLocal(payload) {
+    try {
+      global.localStorage.setItem(LOCAL_KEY, JSON.stringify(payload));
+      try {
+        global.localStorage.removeItem(LEGACY_LOCAL_KEY);
+      } catch (error) {
+        /* старый ключ не критичен */
+      }
+      return true;
+    } catch (error) {
       setStatus('error');
       return false;
-    }).then(function (result) {
-      flushing = false;
-      return result;
-    });
+    }
   }
 
   function scheduleFlush() {
-    if (!isCloudEnabled()) {
-      setStatus('local');
-      return;
-    }
-    if (flushTimer) global.clearTimeout(flushTimer);
-    flushTimer = global.setTimeout(function () {
+    if (!pendingPayload || flushTimer) return;
+    flushTimer = setTimeout(function () {
       flushTimer = null;
       flushNow();
     }, WRITE_DEBOUNCE);
   }
 
-  function saveTasks(tasks) {
-    var payload = payloadFromTasks(tasks, Date.now());
+  function flushNow() {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (!pendingPayload) return Promise.resolve();
+    if (flushing) {
+      setTimeout(flushNow, 300);
+      return Promise.resolve();
+    }
+    var payload = pendingPayload;
+    pendingPayload = null;
+    flushing = true;
+    setStatus('pending');
+    return writeCloud(payload).then(function () {
+      flushing = false;
+      if (pendingPayload) {
+        scheduleFlush();
+        return;
+      }
+      setStatus('synced');
+    }, function () {
+      flushing = false;
+      if (!pendingPayload) pendingPayload = payload;
+      setStatus('error');
+    });
+  }
+
+  function saveTasks(tasks, links) {
+    var payload = payloadFromData(tasks, links, Date.now());
     writeLocal(payload);
-    if (isCloudEnabled()) {
+    if (cloudAvailable()) {
       pendingPayload = payload;
       setStatus('pending');
       scheduleFlush();
-    } else {
-      setStatus('local');
     }
     return payload;
   }
 
   function syncCloud(localPayload) {
-    if (!isCloudEnabled()) {
+    if (!cloudAvailable()) {
       setStatus('local');
-      return Promise.resolve({ tasks: null, source: 'local' });
+      return Promise.resolve(null);
     }
-
     setStatus('pending');
-
     return readCloud().then(function (remote) {
       var localTs = localPayload ? Number(localPayload.updatedAt) || 0 : 0;
       var remoteTs = remote ? Number(remote.updatedAt) || 0 : 0;
+      /* При равных updatedAt приоритет у локальной копии: она уже открыта
+         в интерфейсе, а push обновит облако без потери правок. */
+      var localNewer = !!localPayload && localTs >= remoteTs;
 
-      if (remote && remoteTs > localTs) {
-        var adopted = payloadFromTasks(remote.tasks, remoteTs);
+      if (localPayload && (localNewer || !remote)) {
+        pendingPayload = payloadFromData(localPayload.tasks, localPayload.links, localTs || Date.now());
+        scheduleFlush();
+        return { tasks: null, links: null, source: 'push' };
+      }
+      /* Если локальной копии нет, облачную принимаем даже с updatedAt = 0. */
+      if (remote && (!localPayload || remoteTs > localTs)) {
+        var adopted = payloadFromData(remote.tasks, remote.links, remoteTs);
         writeLocal(adopted);
         setStatus('synced');
-        return { tasks: adopted.tasks, source: 'cloud' };
+        return { tasks: adopted.tasks, links: adopted.links, source: 'cloud' };
       }
-
-      if (localPayload && localTs > 0 && localTs > remoteTs) {
-        pendingPayload = payloadFromTasks(localPayload.tasks, localTs);
-        scheduleFlush();
-        return { tasks: null, source: 'local-pushed' };
-      }
-
       setStatus('synced');
-      return { tasks: null, source: remote ? 'equal' : 'empty' };
-    }).catch(function (error) {
-      console.warn('[TaskStorage] Синхронизация с облаком не удалась', error);
+      return { tasks: null, links: null, source: 'none' };
+    }).catch(function () {
       setStatus('error');
-      return { tasks: null, source: 'local', error: error };
+      return null;
     });
   }
 
   /* ---------------- Экспорт / импорт ---------------- */
 
-  function serialize(tasks) {
+  function serialize(tasks, links) {
     return JSON.stringify({
       app: APP_ID,
       version: SCHEMA_VERSION,
-      exportedAt: new Date().toISOString(),
-      tasks: normalizeTasks(tasks)
+      exportedAt: Date.now(),
+      tasks: normalizeTasks(tasks),
+      links: normalizeUsefulLinks(links)
     }, null, 2);
   }
 
   function parseImport(text) {
-    var data;
-    try {
-      data = JSON.parse(text);
-    } catch (e) {
-      throw new Error('Файл не является корректным JSON');
-    }
-
-    var list = null;
+    var data = JSON.parse(text);
+    var tasksRaw = null;
+    var linksRaw = null;
     if (Array.isArray(data)) {
-      list = data;
-    } else if (data && Array.isArray(data.tasks)) {
-      list = data.tasks;
+      tasksRaw = data;
+    } else if (data && typeof data === 'object') {
+      if (Array.isArray(data.tasks)) tasksRaw = data.tasks;
+      if (Array.isArray(data.links)) linksRaw = data.links;
+      if (!tasksRaw && !linksRaw && Array.isArray(data.usefulLinks)) linksRaw = data.usefulLinks;
     }
-    if (!list) {
-      throw new Error('В JSON не найден список задач');
-    }
-
-    var tasks = normalizeTasks(list);
-    if (!tasks.length) {
-      throw new Error('В файле нет ни одной задачи');
-    }
-    return tasks;
+    var tasks = normalizeTasks(tasksRaw);
+    var links = normalizeUsefulLinks(linksRaw);
+    if (!tasks.length && !links.length) throw new Error('В файле нет задач или ссылок');
+    return { tasks: tasks, links: links };
   }
 
   function copyText(text) {
-    var nav = global.navigator;
-    if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
-      return nav.clipboard.writeText(text).then(function () {
-        return true;
-      }).catch(function () {
-        return legacyCopy(text);
+    if (global.navigator.clipboard && typeof global.navigator.clipboard.writeText === 'function') {
+      return global.navigator.clipboard.writeText(text).catch(function () {
+        return fallbackCopy(text);
       });
     }
-    return Promise.resolve(legacyCopy(text));
+    return fallbackCopy(text);
   }
 
-  function legacyCopy(text) {
-    try {
-      var area = global.document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', '');
-      area.style.position = 'fixed';
-      area.style.top = '0';
-      area.style.left = '0';
-      area.style.opacity = '0';
-      global.document.body.appendChild(area);
-      area.focus();
-      area.select();
-      var ok = global.document.execCommand('copy');
-      area.remove();
-      return !!ok;
-    } catch (e) {
-      return false;
-    }
+  function fallbackCopy(text) {
+    return new Promise(function (resolve, reject) {
+      var textarea = global.document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      global.document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        var ok = global.document.execCommand && global.document.execCommand('copy');
+        global.document.body.removeChild(textarea);
+        if (ok) resolve();
+        else reject(new Error('Не удалось скопировать'));
+      } catch (error) {
+        global.document.body.removeChild(textarea);
+        reject(error);
+      }
+    });
   }
 
-  function downloadText(filename, text) {
+  function download(filename, text) {
     try {
-      var blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-      var url = URL.createObjectURL(blob);
+      var blob = new Blob([text], { type: 'application/json' });
+      var url = global.URL.createObjectURL(blob);
       var link = global.document.createElement('a');
       link.href = url;
       link.download = filename;
-      link.rel = 'noopener';
       global.document.body.appendChild(link);
       link.click();
-      link.remove();
-      global.setTimeout(function () {
-        URL.revokeObjectURL(url);
-      }, 1500);
+      global.document.body.removeChild(link);
+      setTimeout(function () {
+        global.URL.revokeObjectURL(url);
+      }, 1000);
       return true;
-    } catch (e) {
-      console.warn('[TaskStorage] Не удалось скачать файл', e);
+    } catch (error) {
       return false;
     }
   }
 
-  /* ---------------- Жизненный цикл ---------------- */
-
-  function attachLifecycle() {
-    if (!global.document || !global.document.addEventListener) return;
-    var flushOnHide = function () {
-      if (!pendingPayload) return;
+  function onLifecycle() {
+    global.addEventListener('pagehide', function () {
+      if (!cloudAvailable() || !pendingPayload) return;
+      var payload = pendingPayload;
+      var chunks;
+      try {
+        chunks = splitChunks(JSON.stringify(payload));
+      } catch (error) {
+        return;
+      }
+      if (chunks.length > MAX_CHUNKS) return;
+      var cloud = initCloud();
+      if (!cloud) return;
+      pendingPayload = null;
       if (flushTimer) {
-        global.clearTimeout(flushTimer);
+        clearTimeout(flushTimer);
         flushTimer = null;
       }
-      flushNow();
-    };
-    global.document.addEventListener('visibilitychange', function () {
-      if (global.document.visibilityState === 'hidden') flushOnHide();
+      var failed = false;
+      function onWrite(error, success) {
+        if (failed) return;
+        if (error || success === false) {
+          failed = true;
+          if (!pendingPayload) pendingPayload = payload;
+          setStatus('error');
+        }
+      }
+      try {
+        cloud.setItem(CLOUD_META_KEY, '', onWrite);
+        chunks.forEach(function (chunk, index) {
+          cloud.setItem(CLOUD_CHUNK_PREFIX + index, chunk, onWrite);
+        });
+        cloud.setItem(CLOUD_META_KEY, JSON.stringify({ version: SCHEMA_VERSION, count: chunks.length }), onWrite);
+      } catch (error) {
+        /* закрываемся — показать ошибку уже нельзя, но очередь сохраняем */
+        if (!pendingPayload) pendingPayload = payload;
+        setStatus('error');
+      }
     });
-    global.addEventListener('pagehide', flushOnHide);
+    global.addEventListener('pageshow', function (event) {
+      if (!event.persisted || !cloudAvailable()) return;
+      if (pendingPayload) scheduleFlush();
+    });
+    /* В Telegram WebView pagehide не гарантирован при сворачивании
+       приложения, поэтому дозаписываем очередь при уходе в фон. */
+    global.document.addEventListener('visibilitychange', function () {
+      if (global.document.visibilityState !== 'hidden') return;
+      if (!cloudAvailable() || !pendingPayload) return;
+      flushNow();
+    });
   }
 
-  attachLifecycle();
-
-  /* ---------------- Публичный API ---------------- */
+  onLifecycle();
 
   global.TaskStorage = {
-    LOCAL_KEY: LOCAL_KEY,
-    uid: uid,
-    isCloudEnabled: isCloudEnabled,
-    getStatus: function () { return currentStatus; },
-    onStatus: onStatus,
+    MAX_TITLE: MAX_TITLE,
+    MAX_DESCRIPTION: MAX_DESCRIPTION,
+    MAX_CATEGORY: MAX_CATEGORY,
+    MAX_URL: MAX_URL,
+    MAX_TASK_LINKS: MAX_TASK_LINKS,
+    MAX_LINK_TITLE: MAX_LINK_TITLE,
+    MAX_LINK_DESCRIPTION: MAX_LINK_DESCRIPTION,
+    FALLBACK_CATEGORY: FALLBACK_CATEGORY,
+    dateKey: dateKey,
+    parseDateKey: parseDateKey,
+    todayKey: todayKey,
+    addDaysToKey: addDaysToKey,
+    normalizeUrl: normalizeUrl,
     readLocal: readLocal,
     saveTasks: saveTasks,
     syncCloud: syncCloud,
-    flush: flushNow,
+    isCloudEnabled: isCloudEnabled,
+    onStatus: onStatus,
     serialize: serialize,
     parseImport: parseImport,
     copyText: copyText,
-    downloadText: downloadText,
-    normalizeTasks: normalizeTasks
+    download: download
   };
 })(window);
