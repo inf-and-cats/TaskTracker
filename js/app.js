@@ -14,6 +14,8 @@
   var UNDO_TIMEOUT = 4000;
   var SEARCH_DEBOUNCE = 170;
   var ALL = '__all__';
+  var CATEGORY_KEY = 'tasktracker.v2.category';
+  var DONE_KEY = 'tasktracker.v2.doneCollapsed';
 
   var MONTHS = [
     'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
@@ -251,6 +253,52 @@
   }
 
   /* ---------------- Фильтры ---------------- */
+
+  /* Последняя выбранная категория живёт в localStorage отдельно от payload:
+     это настройка интерфейса, а не данные, и в облако она не уходит. */
+  function storedCategory() {
+    var saved = null;
+    try {
+      saved = global.localStorage.getItem(CATEGORY_KEY);
+    } catch (error) {
+      return ALL;
+    }
+    if (typeof saved !== 'string' || !saved) return ALL;
+    saved = saved.slice(0, STORAGE.MAX_CATEGORY);
+    /* Пресеты есть в панели всегда, остальные категории — только пока
+       встречаются в задачах: иначе после импорта открылся бы пустой таб. */
+    if (saved === ALL || PRESET_CATEGORIES.indexOf(saved) >= 0) return saved;
+    var exists = state.tasks.some(function (task) {
+      return task.category === saved;
+    });
+    return exists ? saved : ALL;
+  }
+
+  function rememberCategory(name) {
+    try {
+      global.localStorage.setItem(CATEGORY_KEY, String(name).slice(0, STORAGE.MAX_CATEGORY));
+    } catch (error) {
+      /* приватный режим или переполнение — фильтр просто не запомнится */
+    }
+  }
+
+  /* Свёрнутость секции «Выполненные» — тоже настройка интерфейса:
+     живёт только в localStorage и не уходит в облако. */
+  function storedDoneCollapsed() {
+    try {
+      return global.localStorage.getItem(DONE_KEY) === '1';
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function rememberDoneCollapsed(collapsed) {
+    try {
+      global.localStorage.setItem(DONE_KEY, collapsed ? '1' : '0');
+    } catch (error) {
+      /* приватный режим или переполнение — состояние просто не запомнится */
+    }
+  }
 
   function matchesQuery(task) {
     if (!state.query) return true;
@@ -1687,6 +1735,7 @@
       var tab = closestFrom(event.target, '[data-category]');
       if (!tab) return;
       state.category = tab.getAttribute('data-category');
+      rememberCategory(state.category);
       render();
     });
 
@@ -1738,6 +1787,7 @@
     dom.doneList.addEventListener('click', handleTaskClick);
     dom.doneToggle.addEventListener('click', function () {
       state.doneCollapsed = !state.doneCollapsed;
+      rememberDoneCollapsed(state.doneCollapsed);
       renderDone(visibleDone());
     });
 
@@ -1833,6 +1883,10 @@
       state.tasks = local.tasks;
       state.links = local.links;
     }
+    /* Возвращаем категорию, которая была открыта в прошлый раз, и
+       свёрнутость секции «Выполненные». */
+    state.category = storedCategory();
+    state.doneCollapsed = storedDoneCollapsed();
 
     bindEvents();
     STORAGE.onStatus(updateSyncStatus);
