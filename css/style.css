@@ -24,8 +24,6 @@
   --tomorrow-soft: rgba(162, 97, 6, 0.11);
   --future: #2f7a52;
   --future-soft: rgba(47, 122, 82, 0.10);
-  --overdue: #747780;
-  --overdue-soft: rgba(116, 119, 128, 0.12);
   --danger: #b9382f;
   --danger-soft: rgba(185, 56, 47, 0.10);
 
@@ -69,8 +67,6 @@
   --tomorrow-soft: rgba(229, 176, 106, 0.14);
   --future: #77cd9d;
   --future-soft: rgba(119, 205, 157, 0.13);
-  --overdue: #9a9ea8;
-  --overdue-soft: rgba(154, 158, 168, 0.14);
   --danger: #f08a82;
   --danger-soft: rgba(240, 138, 130, 0.14);
 
@@ -566,6 +562,23 @@ svg {
   opacity: 0.72;
 }
 
+.date-tab--overdue {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.date-tab--overdue:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.date-tab--overdue.is-active {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--base);
+}
+
 /* ---------------- Задачи ---------------- */
 
 .task-groups {
@@ -608,7 +621,7 @@ svg {
 }
 
 .task-group[data-tone="overdue"] .task-group__dot {
-  background: var(--overdue);
+  background: var(--danger);
 }
 
 .task-group__title {
@@ -618,7 +631,11 @@ svg {
 }
 
 .task-group[data-tone="overdue"] .task-group__title {
-  color: var(--text-soft);
+  color: var(--danger);
+}
+
+.task-group[data-tone="overdue"] .task-group__count {
+  color: var(--danger);
 }
 
 .task-group__count {
@@ -669,10 +686,8 @@ svg {
 }
 
 .task-item[data-tone="overdue"] {
-  --tone: var(--overdue);
-  --tone-soft: var(--overdue-soft);
-  background: var(--surface-muted);
-  box-shadow: none;
+  --tone: var(--danger);
+  --tone-soft: var(--danger-soft);
 }
 
 .task-item.is-done {
@@ -872,6 +887,38 @@ svg {
   font-size: 10.5px;
 }
 
+.task-overdue {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.repeat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.repeat-pill svg {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+
 .task-tools {
   display: flex;
   align-items: center;
@@ -910,6 +957,11 @@ svg {
 .task-tool--danger:hover {
   color: var(--danger);
   background: var(--danger-soft);
+}
+
+.task-tool--today:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 /* ---------------- Пустое состояние и выполненные ---------------- */
@@ -1237,6 +1289,13 @@ svg {
   text-transform: uppercase;
 }
 
+.field-hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .input {
   width: 100%;
   min-height: 42px;
@@ -1291,6 +1350,26 @@ svg {
 }
 
 .chip--date.is-active {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.repeat-days {
+  margin-top: 2px;
+}
+
+.chip--day {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 36px;
+  padding: 0 8px;
+}
+
+.chip--repeat.is-active,
+.chip--day.is-active {
   border-color: transparent;
   background: var(--accent);
   color: var(--on-accent);

@@ -28,7 +28,7 @@
     })();
   </script>
   <!-- Версия в query обязательна: Telegram WebView кэширует CSS/JS отдельно от HTML. -->
-  <link rel="stylesheet" href="css/style.css?v=20261212-1">
+  <link rel="stylesheet" href="css/style.css?v=20261214-1">
 </head>
 <body>
   <div class="app">
@@ -164,6 +164,27 @@
             </label>
           </div>
         </div>
+        <div class="field">
+          <span class="field-label">Повтор</span>
+          <div class="date-row repeat-row" id="taskRepeatRow" role="group" aria-label="Повтор задачи">
+            <button class="chip chip--repeat" type="button" data-repeat="none">Нет</button>
+            <button class="chip chip--repeat" type="button" data-repeat="daily">Ежедневно</button>
+            <button class="chip chip--repeat" type="button" data-repeat="weekdays">По будням</button>
+            <button class="chip chip--repeat" type="button" data-repeat="weekly">Еженедельно</button>
+            <button class="chip chip--repeat" type="button" data-repeat="monthly">Ежемесячно</button>
+            <button class="chip chip--repeat" type="button" data-repeat="yearly">Ежегодно</button>
+          </div>
+          <div class="date-row repeat-days hidden" id="taskRepeatDays" role="group" aria-label="Дни недели">
+            <button class="chip chip--day" type="button" data-repeat-day="1">Пн</button>
+            <button class="chip chip--day" type="button" data-repeat-day="2">Вт</button>
+            <button class="chip chip--day" type="button" data-repeat-day="3">Ср</button>
+            <button class="chip chip--day" type="button" data-repeat-day="4">Чт</button>
+            <button class="chip chip--day" type="button" data-repeat-day="5">Пт</button>
+            <button class="chip chip--day" type="button" data-repeat-day="6">Сб</button>
+            <button class="chip chip--day" type="button" data-repeat-day="7">Вс</button>
+          </div>
+          <p class="field-hint">Следующий экземпляр появится после выполнения текущего.</p>
+        </div>
         <label class="field">
           <span class="field-label">Категория</span>
           <input class="input" id="taskCategory" type="text" maxlength="24" list="categorySuggestions" placeholder="Работа, Личное, Идеи…" autocomplete="off">
@@ -286,7 +307,7 @@
     <button class="toast__action" id="toastAction" type="button" hidden>Отменить</button>
   </div>
 
-  <script src="js/storage.js?v=20261212-2"></script>
-  <script src="js/app.js?v=20261213-1"></script>
+  <script src="js/storage.js?v=20261214-1"></script>
+  <script src="js/app.js?v=20261214-1"></script>
 </body>
 </html>

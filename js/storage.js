@@ -7,7 +7,7 @@
   'use strict';
 
   var APP_ID = 'tasktracker';
-  var SCHEMA_VERSION = 2;
+  var SCHEMA_VERSION = 3;
 
   var LOCAL_KEY = 'tasktracker.v2.payload';
   var LEGACY_LOCAL_KEY = 'tasktracker.v1.payload';
@@ -30,6 +30,7 @@
   var MAX_LINK_DESCRIPTION = 300;
   var MAX_USEFUL_LINKS = 200;
   var FALLBACK_CATEGORY = 'Без категории';
+  var REPEAT_TYPES = ['daily', 'weekdays', 'weekly', 'monthly', 'yearly'];
 
   var statusListeners = [];
   var currentStatus = 'local';
@@ -118,6 +119,46 @@
 
   /* ---------------- Нормализация ---------------- */
 
+  /* ISO-день недели: Пн = 1 … Вс = 7. */
+  function isoWeekday(key) {
+    var date = parseDateKey(key);
+    if (!date) return 1;
+    return ((date.getDay() + 6) % 7) + 1;
+  }
+
+  function normalizeRepeatDays(list) {
+    if (!Array.isArray(list)) return [];
+    var seen = Object.create(null);
+    var days = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var day = Number(list[i]);
+      if (!isFinite(day) || Math.floor(day) !== day || day < 1 || day > 7) continue;
+      if (seen[day]) continue;
+      seen[day] = true;
+      days.push(day);
+    }
+    return days.sort(function (a, b) { return a - b; });
+  }
+
+  /* Правило повтора: null либо { type, days, anchor }.
+     Для weekly пустые days заменяются днём недели якоря. */
+  function normalizeRepeat(raw, dueDate) {
+    if (raw == null) return null;
+    var source = typeof raw === 'string' ? { type: raw } : raw;
+    if (!source || typeof source !== 'object') return null;
+    var type = typeof source.type === 'string' ? source.type : '';
+    if (REPEAT_TYPES.indexOf(type) < 0) return null;
+    var anchor = typeof source.anchor === 'string' && parseDateKey(source.anchor) ? source.anchor : '';
+    if (!anchor) anchor = dueDate || todayKey();
+    var days = type === 'weekly' ? normalizeRepeatDays(source.days) : [];
+    if (type === 'weekly' && !days.length) days = [isoWeekday(anchor)];
+    return {
+      type: type,
+      days: days,
+      anchor: anchor
+    };
+  }
+
   function normalizeTaskLinks(list) {
     if (!Array.isArray(list)) return [];
     var seen = Object.create(null);
@@ -182,8 +223,17 @@
     if (!done) doneAt = null;
     else if (!isFinite(doneAt) || doneAt <= 0) doneAt = createdAt;
 
+    var id = typeof raw.id === 'string' && raw.id ? raw.id : uid();
+    var repeat = normalizeRepeat(raw.repeat, dueDate);
+    /* seriesId имеет смысл только у регулярных задач: у первого экземпляра
+       серии он совпадает с id, у последующих копий — общий. */
+    var seriesId = null;
+    if (repeat) {
+      seriesId = typeof raw.seriesId === 'string' && raw.seriesId ? raw.seriesId : id;
+    }
+
     return {
-      id: typeof raw.id === 'string' && raw.id ? raw.id : uid(),
+      id: id,
       title: title,
       description: clampText(raw.description != null ? raw.description : raw.note, MAX_DESCRIPTION),
       category: clampText(raw.category, MAX_CATEGORY) || FALLBACK_CATEGORY,
@@ -192,7 +242,9 @@
       order: isFinite(order) ? order : null,
       done: done,
       createdAt: createdAt,
-      doneAt: doneAt
+      doneAt: doneAt,
+      repeat: repeat,
+      seriesId: seriesId
     };
   }
 

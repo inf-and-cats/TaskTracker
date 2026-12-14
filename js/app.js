@@ -43,6 +43,8 @@
     trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M6.5 7 7.4 19a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4L17.5 7"/><path d="M10 11v5"/><path d="M14 11v5"/></svg>',
     external: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></svg>',
     link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/></svg>',
+    repeat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l3.5 3.5L17 10"/><path d="M3.5 12V9.5a3 3 0 0 1 3-3h14"/><path d="M7 21l-3.5-3.5L7 14"/><path d="M20.5 12v2.5a3 3 0 0 1-3 3h-14"/></svg>',
+    today: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M8 3v4"/><path d="M16 3v4"/><path d="M3.5 10h17"/><path d="M12 13v5"/><path d="m9.5 15.5 2.5 2.5 2.5-2.5"/></svg>',
     close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 6 12 12"/><path d="m18 6-12 12"/></svg>'
   };
 
@@ -58,6 +60,7 @@
     editingTaskId: null,
     editingLinkId: null,
     editorLinks: [],
+    editorRepeat: { type: 'none', days: [] },
     revision: 0,
     highlightId: '',
     pendingImport: null,
@@ -141,6 +144,121 @@
     if (task.dueDate === today) return 'today';
     if (task.dueDate === tomorrowKey()) return 'tomorrow';
     return 'future';
+  }
+
+  /* Разница в календарных днях между двумя ключами дат (по UTC, без DST). */
+  function dayDiff(fromKey, toKey) {
+    var from = parseKey(fromKey);
+    var to = parseKey(toKey);
+    if (!from || !to) return 0;
+    return Math.round((Date.UTC(to.getFullYear(), to.getMonth(), to.getDate()) -
+      Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / 86400000);
+  }
+
+  function overdueDays(task) {
+    if (task.done) return 0;
+    var days = dayDiff(task.dueDate, todayKey());
+    return days > 0 ? days : 0;
+  }
+
+  function overdueLabel(days) {
+    return 'Просрочено на ' + days + ' ' + plural(days, 'день', 'дня', 'дней');
+  }
+
+  /* ISO-день недели: Пн = 1 … Вс = 7. */
+  function isoWeekdayOf(key) {
+    var date = parseKey(key);
+    if (!date) return 1;
+    return ((date.getDay() + 6) % 7) + 1;
+  }
+
+  function monthLength(year, month) {
+    return new Date(year, month + 1, 0).getDate();
+  }
+
+  /* Следующий срок регулярной задачи: всегда строго после сегодняшнего дня,
+     ритм считается от плановой даты (а для month/year — от якоря).
+     Копия создаётся только после выполнения, поэтому просроченный экземпляр
+     не плодит дублей. */
+  function nextOccurrenceKey(repeat, dueDate) {
+    if (!repeat) return '';
+    var today = todayKey();
+    var base = dueDate && dueDate > today ? dueDate : today;
+    var baseDate = parseKey(base);
+    if (!baseDate) return '';
+
+    if (repeat.type === 'daily') return STORAGE.addDaysToKey(base, 1);
+
+    if (repeat.type === 'weekdays') {
+      var weekdayCursor = base;
+      for (var i = 0; i < 7; i += 1) {
+        weekdayCursor = STORAGE.addDaysToKey(weekdayCursor, 1);
+        if (isoWeekdayOf(weekdayCursor) <= 5) return weekdayCursor;
+      }
+      return STORAGE.addDaysToKey(base, 1);
+    }
+
+    if (repeat.type === 'weekly') {
+      var days = repeat.days && repeat.days.length
+        ? repeat.days
+        : [isoWeekdayOf(repeat.anchor || base)];
+      var weekCursor = base;
+      for (var j = 0; j < 8; j += 1) {
+        weekCursor = STORAGE.addDaysToKey(weekCursor, 1);
+        if (days.indexOf(isoWeekdayOf(weekCursor)) >= 0) return weekCursor;
+      }
+      return STORAGE.addDaysToKey(base, 7);
+    }
+
+    var anchorDate = parseKey(repeat.anchor) || baseDate;
+    if (repeat.type === 'monthly') {
+      /* Ближайшее число-якорь после base: если в текущем месяце оно ещё
+         впереди — берём его, иначе переносим на следующий месяц.
+         Для 31-го числа в коротких месяцах — последний день месяца. */
+      var year = baseDate.getFullYear();
+      var month = baseDate.getMonth();
+      var day = Math.min(anchorDate.getDate(), monthLength(year, month));
+      var monthly = STORAGE.dateKey(new Date(year, month, day));
+      if (monthly > base) return monthly;
+      month += 1;
+      if (month > 11) {
+        month = 0;
+        year += 1;
+      }
+      day = Math.min(anchorDate.getDate(), monthLength(year, month));
+      return STORAGE.dateKey(new Date(year, month, day));
+    }
+
+    if (repeat.type === 'yearly') {
+      /* Ближайшая годовщина после base; 29 февраля в невисокосный год → 28-е. */
+      var targetYear = baseDate.getFullYear();
+      var targetMonth = anchorDate.getMonth();
+      var targetDay = Math.min(anchorDate.getDate(), monthLength(targetYear, targetMonth));
+      var yearly = STORAGE.dateKey(new Date(targetYear, targetMonth, targetDay));
+      if (yearly > base) return yearly;
+      targetYear += 1;
+      targetDay = Math.min(anchorDate.getDate(), monthLength(targetYear, targetMonth));
+      return STORAGE.dateKey(new Date(targetYear, targetMonth, targetDay));
+    }
+
+    return '';
+  }
+
+  function repeatLabel(repeat) {
+    if (!repeat) return '';
+    if (repeat.type === 'daily') return 'каждый день';
+    if (repeat.type === 'weekdays') return 'по будням';
+    if (repeat.type === 'monthly') return 'каждый месяц';
+    if (repeat.type === 'yearly') return 'каждый год';
+    if (repeat.type === 'weekly') {
+      var days = repeat.days && repeat.days.length ? repeat.days : [];
+      if (!days.length) return 'каждую неделю';
+      if (days.length === 7) return 'каждый день';
+      return 'по ' + days.map(function (day) {
+        return WEEKDAYS_SHORT[day - 1];
+      }).join(', ').toLowerCase();
+    }
+    return '';
   }
 
   function compareOrder(a, b) {
@@ -317,7 +435,9 @@
 
   function matchesDate(task, filter) {
     var today = todayKey();
-    if (filter === 'today') return task.dueDate === today;
+    if (filter === 'overdue') return task.dueDate < today;
+    /* «Сегодня» показывает и просроченные — отдельным блоком сверху. */
+    if (filter === 'today') return task.dueDate <= today;
     if (filter === 'tomorrow') return task.dueDate === tomorrowKey();
     if (filter === 'upcoming') return task.dueDate > tomorrowKey();
     if (filter === 'date') return !!state.selectedDate && task.dueDate === state.selectedDate;
@@ -422,7 +542,11 @@
   function renderDateTabs() {
     var scroll = dom.dateTabs.scrollLeft;
     dom.dateTabs.textContent = '';
+    var overdueCount = activeCount('overdue');
+    /* Если просроченных задач не осталось, фильтр «Просрочено» сбрасываем. */
+    if (state.dateFilter === 'overdue' && !overdueCount) state.dateFilter = 'all';
     addDateTab('all', 'Все', activeCount('all'));
+    if (overdueCount > 0) addDateTab('overdue', 'Просрочено', overdueCount, 'date-tab--overdue');
     addDateTab('today', 'Сегодня', activeCount('today'));
     addDateTab('tomorrow', 'Завтра', activeCount('tomorrow'));
     addDateTab('upcoming', 'Позже', activeCount('upcoming'));
@@ -550,12 +674,28 @@
     }
 
     var foot = el('div', 'task-foot');
+    var lateDays = overdueDays(task);
+    if (lateDays > 0) {
+      foot.appendChild(el('span', 'task-overdue', overdueLabel(lateDays)));
+    }
+    if (task.repeat) {
+      var repeatPill = el('span', 'repeat-pill');
+      repeatPill.title = 'Повтор: ' + repeatLabel(task.repeat);
+      repeatPill.innerHTML = ICONS.repeat;
+      repeatPill.appendChild(el('span', null, repeatLabel(task.repeat)));
+      foot.appendChild(repeatPill);
+    }
     foot.appendChild(el('span', 'task-cat', task.category));
     if (task.done && task.doneAt) {
       foot.appendChild(el('span', 'task-time',
         'Выполнено ' + shortDate(STORAGE.dateKey(new Date(task.doneAt)))));
     }
     var tools = el('div', 'task-tools');
+
+    if (lateDays > 0) {
+      tools.appendChild(iconButton('task-tool task-tool--today', ICONS.today,
+        'Перенести на сегодня', 'move-today'));
+    }
 
     if (options.canReorder) {
       var up = iconButton('task-tool', ICONS.up, 'Поднять выше', 'move-up');
@@ -602,7 +742,21 @@
     var groups = [];
     var byDate = Object.create(null);
 
-    if (state.dateFilter === 'all') {
+    function pushOverdue(list) {
+      if (!list.length) return;
+      list.sort(function (a, b) {
+        if (a.dueDate !== b.dueDate) return a.dueDate < b.dueDate ? -1 : 1;
+        return compareOrder(a, b);
+      });
+      groups.push({
+        title: 'Просрочено',
+        tone: 'overdue',
+        tasks: list,
+        canReorder: false
+      });
+    }
+
+    if (state.dateFilter === 'all' || state.dateFilter === 'overdue') {
       var overdue = [];
       var todayTasks = [];
       var tomorrowTasks = [];
@@ -615,18 +769,9 @@
         else future.push(task);
       });
 
-      if (overdue.length) {
-        overdue.sort(function (a, b) {
-          if (a.dueDate !== b.dueDate) return a.dueDate < b.dueDate ? -1 : 1;
-          return compareOrder(a, b);
-        });
-        groups.push({
-          title: 'Просрочено',
-          tone: 'overdue',
-          tasks: overdue,
-          canReorder: false
-        });
-      }
+      pushOverdue(overdue);
+      if (state.dateFilter === 'overdue') return groups;
+
       if (todayTasks.length) {
         groups.push({
           title: 'Сегодня',
@@ -656,6 +801,19 @@
         });
       });
       return groups;
+    }
+
+    /* В фильтре «Сегодня» просроченные задачи показываем отдельным блоком
+       сверху, чтобы их нельзя было пропустить. */
+    if (state.dateFilter === 'today') {
+      var late = [];
+      var current = [];
+      tasks.forEach(function (task) {
+        if (task.dueDate < today) late.push(task);
+        else current.push(task);
+      });
+      pushOverdue(late);
+      tasks = current;
     }
 
     tasks.forEach(function (task) {
@@ -873,22 +1031,89 @@
     state.links = payload.links;
   }
 
+  /* Активный наследник регулярной серии. Он всегда один: копия создаётся
+     только после выполнения предыдущего экземпляра. */
+  function findActiveSuccessor(task) {
+    if (!task.seriesId) return null;
+    var match = null;
+    state.tasks.forEach(function (item) {
+      if (item.done || item.id === task.id || item.seriesId !== task.seriesId) return;
+      if (!match || item.dueDate > match.dueDate) match = item;
+    });
+    return match;
+  }
+
+  function removeTaskById(id) {
+    var index = -1;
+    state.tasks.forEach(function (item, itemIndex) {
+      if (item.id === id) index = itemIndex;
+    });
+    if (index < 0) return false;
+    state.tasks.splice(index, 1);
+    delete state.expanded[id];
+    return true;
+  }
+
+  /* Копия регулярной задачи на следующий срок: поля берём у выполненного
+     экземпляра, поэтому правки наследуются следующими повторениями. */
+  function createNextOccurrence(task) {
+    if (!task.repeat) return null;
+    var nextDate = nextOccurrenceKey(task.repeat, task.dueDate);
+    if (!nextDate) return null;
+    var next = {
+      id: uid(),
+      title: task.title,
+      description: task.description,
+      category: task.category,
+      dueDate: nextDate,
+      links: task.links.slice(),
+      order: nextOrder(nextDate),
+      done: false,
+      createdAt: Date.now(),
+      doneAt: null,
+      repeat: {
+        type: task.repeat.type,
+        days: (task.repeat.days || []).slice(),
+        anchor: task.repeat.anchor
+      },
+      seriesId: task.seriesId || task.id
+    };
+    state.tasks.push(next);
+    return next;
+  }
+
   function toggleTask(id) {
     var task = findTask(id);
     if (!task) return;
     var wasDone = task.done;
     var previousDoneAt = task.doneAt;
+    if (wasDone) {
+      /* Возвращаем экземпляр в работу — автосозданный наследник больше не нужен,
+         иначе в серии окажется два активных экземпляра. */
+      var successor = findActiveSuccessor(task);
+      if (successor) removeTaskById(successor.id);
+    }
     task.done = !task.done;
     task.doneAt = task.done ? Date.now() : null;
+    var created = task.done ? createNextOccurrence(task) : null;
+    var createdId = created ? created.id : '';
+    var createdDate = created ? created.dueDate : '';
     focusLater(task.id, 'toggle');
     haptic(task.done ? 'success' : 'light');
     commit();
     render();
 
     if (task.done) {
-      showToast('Задача выполнена', 'Отменить', function () {
+      var message = createdDate
+        ? 'Задача выполнена · следующая ' + shortDate(createdDate)
+        : 'Задача выполнена';
+      showToast(message, 'Отменить', function () {
         var current = findTask(id);
         if (!current) return;
+        if (createdId) {
+          var createdTask = findTask(createdId);
+          if (createdTask && !createdTask.done) removeTaskById(createdId);
+        }
         current.done = false;
         current.doneAt = previousDoneAt || null;
         commit();
@@ -897,6 +1122,34 @@
     } else if (wasDone) {
       showToast('Задача возвращена в работу');
     }
+  }
+
+  /* Просроченную задачу переносим на сегодня; для регулярной сдвигаем якорь,
+     чтобы ритм (например, «31-го числа») не уехал. */
+  function moveTaskToToday(id) {
+    var task = findTask(id);
+    if (!task || task.done) return;
+    var today = todayKey();
+    if (task.dueDate === today) return;
+    var previousDate = task.dueDate;
+    var previousOrder = task.order;
+    var previousAnchor = task.repeat ? task.repeat.anchor : '';
+    task.dueDate = today;
+    task.order = nextOrder(today, task.id);
+    if (task.repeat) task.repeat.anchor = today;
+    focusLater(task.id, 'move-today');
+    commit();
+    render();
+    haptic('light');
+    showToast('Перенесено на сегодня', 'Отменить', function () {
+      var current = findTask(id);
+      if (!current || current.done) return;
+      current.dueDate = previousDate;
+      current.order = previousOrder;
+      if (current.repeat && previousAnchor) current.repeat.anchor = previousAnchor;
+      commit();
+      render();
+    });
   }
 
   function deleteTask(id) {
@@ -990,6 +1243,41 @@
     dom.taskDateField.classList.toggle('is-active', !!value && !matched);
   }
 
+  function renderRepeatState() {
+    if (!dom.taskRepeatRow) return;
+    var chips = dom.taskRepeatRow.querySelectorAll('[data-repeat]');
+    Array.prototype.forEach.call(chips, function (chip) {
+      var active = chip.getAttribute('data-repeat') === state.editorRepeat.type;
+      chip.classList.toggle('is-active', active);
+      chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    var weekly = state.editorRepeat.type === 'weekly';
+    dom.taskRepeatDays.classList.toggle('hidden', !weekly);
+    var dayChips = dom.taskRepeatDays.querySelectorAll('[data-repeat-day]');
+    Array.prototype.forEach.call(dayChips, function (chip) {
+      var day = Number(chip.getAttribute('data-repeat-day'));
+      var active = weekly && state.editorRepeat.days.indexOf(day) >= 0;
+      chip.classList.toggle('is-active', active);
+      chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  /* Правило повтора из формы. Для weekly без выбранных дней берём день недели срока. */
+  function buildEditorRepeat(dueDate) {
+    var type = state.editorRepeat.type;
+    if (!type || type === 'none') return null;
+    var days = [];
+    if (type === 'weekly') {
+      days = state.editorRepeat.days.slice().sort(function (a, b) { return a - b; });
+      if (!days.length) days = [isoWeekdayOf(dueDate)];
+    }
+    return {
+      type: type,
+      days: days,
+      anchor: dueDate
+    };
+  }
+
   function renderEditorLinks() {
     dom.taskLinksList.textContent = '';
     if (!state.editorLinks.length) {
@@ -1038,6 +1326,9 @@
   function openTaskEditor(task, presetDate) {
     state.editingTaskId = task ? task.id : null;
     state.editorLinks = task ? task.links.slice() : [];
+    state.editorRepeat = task && task.repeat
+      ? { type: task.repeat.type, days: (task.repeat.days || []).slice() }
+      : { type: 'none', days: [] };
     dom.taskForm.reset();
     dom.taskTitle.classList.remove('is-invalid');
     dom.taskLinkInput.classList.remove('is-invalid');
@@ -1053,6 +1344,7 @@
 
     renderEditorLinks();
     syncDateChips();
+    renderRepeatState();
     openModal(dom.taskModal, dom.taskTitle);
   }
 
@@ -1069,20 +1361,37 @@
     var dueDate = parseKey(dom.taskDate.value) ? dom.taskDate.value : todayKey();
     var category = dom.taskCategory.value.trim().slice(0, STORAGE.MAX_CATEGORY) || DEFAULT_CATEGORY;
     var description = dom.taskDescription.value.trim().slice(0, STORAGE.MAX_DESCRIPTION);
+    var repeat = buildEditorRepeat(dueDate);
     var task;
 
     if (state.editingTaskId) {
       task = findTask(state.editingTaskId);
       if (!task) return;
-      if (task.dueDate !== dueDate) task.order = nextOrder(dueDate, task.id);
+      var previousDueDate = task.dueDate;
+      var previousRepeat = task.repeat;
+      if (previousDueDate !== dueDate) task.order = nextOrder(dueDate, task.id);
       task.title = title.slice(0, STORAGE.MAX_TITLE);
       task.description = description;
       task.category = category;
       task.dueDate = dueDate;
       task.links = state.editorLinks.slice();
+      if (repeat) {
+        /* Правка текущего экземпляра не сбивает ритм серии: якорь сохраняем,
+           если тип повтора и срок не менялись (например, «31-е число»). */
+        if (previousRepeat && previousRepeat.type === repeat.type &&
+            previousDueDate === dueDate && previousRepeat.anchor) {
+          repeat.anchor = previousRepeat.anchor;
+        }
+        task.repeat = repeat;
+        task.seriesId = task.seriesId || task.id;
+      } else {
+        task.repeat = null;
+        task.seriesId = null;
+      }
     } else {
+      var newId = uid();
       task = {
-        id: uid(),
+        id: newId,
         title: title.slice(0, STORAGE.MAX_TITLE),
         description: description,
         category: category,
@@ -1091,7 +1400,9 @@
         order: nextOrder(dueDate),
         done: false,
         createdAt: Date.now(),
-        doneAt: null
+        doneAt: null,
+        repeat: repeat,
+        seriesId: repeat ? newId : null
       };
       state.tasks.push(task);
     }
@@ -1363,9 +1674,16 @@
         order: task.order,
         done: task.done,
         createdAt: task.createdAt,
-        doneAt: task.doneAt
+        doneAt: task.doneAt,
+        repeat: task.repeat
+          ? { type: task.repeat.type, days: (task.repeat.days || []).slice(), anchor: task.repeat.anchor }
+          : null,
+        seriesId: task.seriesId || null
       };
+      var originalId = copy.id;
       while (ids[copy.id]) copy.id = uid();
+      /* Если id пришлось заменить, первый экземпляр серии ссылается на новый id. */
+      if (copy.seriesId && copy.seriesId === originalId) copy.seriesId = copy.id;
       ids[copy.id] = true;
       tasks.push(copy);
     });
@@ -1466,6 +1784,8 @@
     dom.taskDate = byId('taskDate');
     dom.taskDateRow = byId('taskDateRow');
     dom.taskDateField = byId('taskDateField');
+    dom.taskRepeatRow = byId('taskRepeatRow');
+    dom.taskRepeatDays = byId('taskRepeatDays');
     dom.taskCategory = byId('taskCategory');
     dom.taskLinksList = byId('taskLinksList');
     dom.taskLinkInput = byId('taskLinkInput');
@@ -1612,6 +1932,7 @@
     if (modal === dom.taskModal) {
       state.editingTaskId = null;
       state.editorLinks = [];
+      state.editorRepeat = { type: 'none', days: [] };
     } else if (modal === dom.linkModal) {
       state.editingLinkId = null;
     } else if (modal === dom.importModal) {
@@ -1696,6 +2017,7 @@
       var task = findTask(id);
       if (task) openTaskEditor(task);
     } else if (action === 'delete') deleteTask(id);
+    else if (action === 'move-today') moveTaskToToday(id);
     else if (action === 'move-up') moveTask(id, -1);
     else if (action === 'move-down') moveTask(id, 1);
     else if (action === 'expand') expandDescription(actionNode, id);
@@ -1806,6 +2128,29 @@
     });
     dom.taskDate.addEventListener('input', syncDateChips);
     dom.taskDate.addEventListener('change', syncDateChips);
+
+    dom.taskRepeatRow.addEventListener('click', function (event) {
+      var chip = closestFrom(event.target, '[data-repeat]');
+      if (!chip) return;
+      var type = chip.getAttribute('data-repeat');
+      state.editorRepeat.type = type;
+      if (type === 'weekly' && !state.editorRepeat.days.length) {
+        var base = parseKey(dom.taskDate.value) ? dom.taskDate.value : todayKey();
+        state.editorRepeat.days = [isoWeekdayOf(base)];
+      }
+      renderRepeatState();
+    });
+    dom.taskRepeatDays.addEventListener('click', function (event) {
+      var chip = closestFrom(event.target, '[data-repeat-day]');
+      if (!chip) return;
+      var day = Number(chip.getAttribute('data-repeat-day'));
+      if (!isFinite(day)) return;
+      var index = state.editorRepeat.days.indexOf(day);
+      if (index >= 0) state.editorRepeat.days.splice(index, 1);
+      else state.editorRepeat.days.push(day);
+      state.editorRepeat.days.sort(function (a, b) { return a - b; });
+      renderRepeatState();
+    });
 
     dom.taskLinkAdd.addEventListener('click', addEditorLink);
     dom.taskLinkInput.addEventListener('keydown', function (event) {
