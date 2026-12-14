@@ -16,6 +16,8 @@
   var ALL = '__all__';
   var CATEGORY_KEY = 'tasktracker.v2.category';
   var DONE_KEY = 'tasktracker.v2.doneCollapsed';
+  var DATE_KEY = 'tasktracker.v2.dateFilter';
+  var DATE_FILTERS = ['all', 'overdue', 'today', 'tomorrow', 'upcoming'];
 
   var MONTHS = [
     'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
@@ -418,6 +420,38 @@
     }
   }
 
+  /* Фильтр по дню — тоже настройка интерфейса, а не данные: хранится
+     только в localStorage и в облако не уходит. Значение — id вкладки
+     ('all' | 'overdue' | 'today' | 'tomorrow' | 'upcoming') либо
+     'date:YYYY-MM-DD' для конкретного дня, выбранного в календаре. */
+  function storedDateFilter() {
+    var saved = null;
+    try {
+      saved = global.localStorage.getItem(DATE_KEY);
+    } catch (error) {
+      return { filter: 'all', date: '' };
+    }
+    if (typeof saved !== 'string' || !saved) return { filter: 'all', date: '' };
+    if (saved.indexOf('date:') === 0) {
+      var key = saved.slice(5);
+      /* Невалидная дата — открываем «Все», чтобы не показывать пустой таб. */
+      if (parseKey(key)) return { filter: 'date', date: key };
+      return { filter: 'all', date: '' };
+    }
+    if (DATE_FILTERS.indexOf(saved) >= 0) return { filter: saved, date: '' };
+    return { filter: 'all', date: '' };
+  }
+
+  function rememberDateFilter() {
+    var value = state.dateFilter;
+    if (value === 'date') value = state.selectedDate ? 'date:' + state.selectedDate : 'all';
+    try {
+      global.localStorage.setItem(DATE_KEY, value);
+    } catch (error) {
+      /* приватный режим или переполнение — фильтр просто не запомнится */
+    }
+  }
+
   function matchesQuery(task) {
     if (!state.query) return true;
     var haystack = [
@@ -543,8 +577,12 @@
     var scroll = dom.dateTabs.scrollLeft;
     dom.dateTabs.textContent = '';
     var overdueCount = activeCount('overdue');
-    /* Если просроченных задач не осталось, фильтр «Просрочено» сбрасываем. */
-    if (state.dateFilter === 'overdue' && !overdueCount) state.dateFilter = 'all';
+    /* Если просроченных задач не осталось, фильтр «Просрочено» сбрасываем
+       и запоминаем сброс, чтобы он не вернулся после перезагрузки. */
+    if (state.dateFilter === 'overdue' && !overdueCount) {
+      state.dateFilter = 'all';
+      rememberDateFilter();
+    }
     addDateTab('all', 'Все', activeCount('all'));
     if (overdueCount > 0) addDateTab('overdue', 'Просрочено', overdueCount, 'date-tab--overdue');
     addDateTab('today', 'Сегодня', activeCount('today'));
@@ -1410,6 +1448,7 @@
     if (!matchesDate(task, state.dateFilter)) {
       state.dateFilter = 'all';
       state.selectedDate = '';
+      rememberDateFilter();
     }
     if (!matchesCategory(task)) state.category = ALL;
 
@@ -1601,6 +1640,7 @@
     if (!parseKey(key)) return;
     state.dateFilter = 'date';
     state.selectedDate = key;
+    rememberDateFilter();
     closeModal(dom.calendarModal);
     render();
   }
@@ -2066,6 +2106,7 @@
       if (clear) {
         state.dateFilter = 'all';
         state.selectedDate = '';
+        rememberDateFilter();
         render();
         return;
       }
@@ -2075,6 +2116,7 @@
       if (filter === 'date') return;
       state.dateFilter = filter;
       state.selectedDate = '';
+      rememberDateFilter();
       render();
     });
 
@@ -2095,12 +2137,14 @@
     dom.calToday.addEventListener('click', function () {
       state.selectedDate = todayKey();
       state.dateFilter = 'today';
+      rememberDateFilter();
       closeModal(dom.calendarModal);
       render();
     });
     dom.calAll.addEventListener('click', function () {
       state.selectedDate = '';
       state.dateFilter = 'all';
+      rememberDateFilter();
       closeModal(dom.calendarModal);
       render();
     });
@@ -2228,9 +2272,12 @@
       state.tasks = local.tasks;
       state.links = local.links;
     }
-    /* Возвращаем категорию, которая была открыта в прошлый раз, и
-       свёрнутость секции «Выполненные». */
+    /* Возвращаем категорию, фильтр по дню (с выбранной датой) и
+       свёрнутость секции «Выполненные», которые были в прошлый раз. */
     state.category = storedCategory();
+    var savedDate = storedDateFilter();
+    state.dateFilter = savedDate.filter;
+    state.selectedDate = savedDate.date;
     state.doneCollapsed = storedDoneCollapsed();
 
     bindEvents();
